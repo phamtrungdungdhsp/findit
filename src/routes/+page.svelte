@@ -1,17 +1,56 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, onDestroy } from "svelte";
   // Note the "webviewWindow" namespace in v2
   import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
   import { invoke } from "@tauri-apps/api/core";
 
   const appWindow = getCurrentWebviewWindow();
 
-  onMount(async () => {
-    // Show the window once Svelte is mounted
-    await appWindow.show();
+  let searchInput = $state<HTMLInputElement>();
+  let unlistenFunctions: Array<() => void> = [];
 
-    // Optional: Focus the window so it pops to the front
-    await appWindow.setFocus();
+  onMount(async () => {
+    // Listen for custom window-shown event from Rust
+    unlistenFunctions.push(
+      await appWindow.listen("window-shown", () => {
+        searchQuery = "";
+        searchResults = [];
+        selectedIndex = 0;
+        // Multiple attempts to ensure input gets focused
+        setTimeout(() => searchInput?.focus(), 50);
+        setTimeout(() => searchInput?.focus(), 100);
+        setTimeout(() => searchInput?.focus(), 200);
+      }),
+    );
+
+    // When window is focused (shown), reset input and results, then focus
+    unlistenFunctions.push(
+      await appWindow.onFocusChanged(({ payload: focused }) => {
+        if (focused) {
+          searchQuery = "";
+          searchResults = [];
+          selectedIndex = 0;
+          setTimeout(() => {
+            searchInput?.focus();
+          }, 50);
+        }
+      }),
+    );
+
+    // When window loses focus (hidden/blurred), reset results and hide window
+    unlistenFunctions.push(
+      await appWindow.listen("tauri://blur", () => {
+        searchResults = [];
+        invoke("hide_window");
+      }),
+    );
+
+    // Focus input immediately on mount
+    setTimeout(() => searchInput?.focus(), 100);
+  });
+
+  onDestroy(() => {
+    unlistenFunctions.forEach((fn) => fn());
   });
 
   function autofocus(node: HTMLInputElement) {
@@ -216,7 +255,7 @@
     if (showActionsMenu) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
-        menuIndex = Math.min(menuIndex + 1, 2);
+        menuIndex = Math.min(menuIndex + 1, 3);
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
         menuIndex = Math.max(menuIndex - 1, 0);
@@ -225,21 +264,40 @@
         const selectedItem = searchResults[selectedIndex];
         if (!selectedItem) return;
 
-        if (menuIndex === 0) invoke("open_path", { path: selectedItem.path });
+        if (menuIndex === 0)
+          invoke("open_path", { path: selectedItem.path }).then(() =>
+            invoke("hide_window"),
+          );
         else if (menuIndex === 1)
-          invoke("show_in_folder", { path: selectedItem.path });
+          invoke("show_in_folder", { path: selectedItem.path }).then(() =>
+            invoke("hide_window"),
+          );
         else if (menuIndex === 2)
-          invoke("open_terminal", { path: selectedItem.path });
+          invoke("open_terminal", { path: selectedItem.path }).then(() =>
+            invoke("hide_window"),
+          );
+        else if (menuIndex === 3)
+          invoke("open_with_vscode", { path: selectedItem.path }).then(() =>
+            invoke("hide_window"),
+          );
 
         showActionsMenu = false;
-      } else if (e.key === "Escape" || e.key.toLowerCase() === "f") {
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        showActionsMenu = false;
+      } else if (e.key.toLowerCase() === "f") {
         e.preventDefault();
         showActionsMenu = false;
       }
       return;
     }
 
-    if (searchResults.length === 0) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      invoke("hide_window");
+    } else if (searchResults.length === 0) {
+      return;
+    }
 
     if (e.key === "ArrowDown") {
       e.preventDefault();
@@ -252,13 +310,19 @@
     } else if (e.key === "Enter") {
       e.preventDefault();
       const selectedItem = searchResults[selectedIndex];
-      if (selectedItem) invoke("open_path", { path: selectedItem.path });
+      if (selectedItem)
+        invoke("open_path", { path: selectedItem.path }).then(() =>
+          invoke("hide_window"),
+        );
     } else if (e.key === " " && e.ctrlKey) {
       // Using Ctrl+Space for opening to allow spaces in search query,
       // but if user specifically wants just 'Space' after selection:
       e.preventDefault();
       const selectedItem = searchResults[selectedIndex];
-      if (selectedItem) invoke("open_path", { path: selectedItem.path });
+      if (selectedItem)
+        invoke("open_path", { path: selectedItem.path }).then(() =>
+          invoke("hide_window"),
+        );
     } else if (e.key.toLowerCase() === "f" && (e.ctrlKey || e.altKey)) {
       // Using Ctrl+F or Alt+F to trigger actions for the selected item
       e.preventDefault();
@@ -294,6 +358,7 @@
       </svg>
       <div class="search-input-wrapper">
         <input
+          bind:this={searchInput}
           type="text"
           class="search-input"
           bind:value={searchQuery}
@@ -494,6 +559,26 @@
                     <span>Open in Terminal</span>
                     <span class="shortcut">↓</span>
                   </div>
+                  <div class="menu-item" class:active={menuIndex === 3}>
+                    <svg
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      ><rect
+                        x="3"
+                        y="3"
+                        width="18"
+                        height="18"
+                        rx="2"
+                        ry="2"
+                      /><line x1="9" y1="3" x2="9" y2="21" /><path
+                        d="M12 12l3-3 3 3-3 3-3-3z"
+                      /></svg
+                    >
+                    <span>Open with Visual Studio Code</span>
+                    <span class="shortcut">↓</span>
+                  </div>
                 </div>
               </div>
             {/if}
@@ -607,6 +692,28 @@
                 >
                   <polyline points="4 17 10 11 4 5" />
                   <line x1="12" y1="19" x2="20" y2="19" />
+                </svg>
+              </button>
+
+              <!-- Open with VS Code -->
+              <button
+                class="action-btn"
+                tabindex="-1"
+                title="Open with VS Code"
+                onclick={(e) => {
+                  e.stopPropagation();
+                  invoke("open_with_vscode", { path: result.path });
+                }}
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                >
+                  <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+                  <line x1="9" y1="3" x2="9" y2="21" />
+                  <path d="M12 12l3-3 3 3-3 3-3-3z" />
                 </svg>
               </button>
             </div>

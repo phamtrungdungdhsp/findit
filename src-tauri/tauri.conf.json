@@ -22,7 +22,10 @@
         "center": true,
         "alwaysOnTop": true,
         "visible": false,
-        "backgroundColor": "#000000"
+        "backgroundColor": "#000000",
+        "focus": true,
+        "skipTaskbar": true,
+        "resizable": false
       }
     ],
     "security": {
