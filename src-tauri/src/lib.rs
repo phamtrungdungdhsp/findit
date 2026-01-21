@@ -1,4 +1,7 @@
-use crate::{common::interface::item::{CrawlConfig, SearchItem}, core::{drive_scan, searching}};
+use crate::{
+    common::interface::item::{CrawlConfig, SearchItem},
+    core::{drive_scan, searching},
+};
 use std::path::PathBuf;
 use tauri::Manager;
 
@@ -23,8 +26,28 @@ fn show_window(window: tauri::Window) {
 }
 
 #[tauri::command]
-fn search(search_str: String, limit: u32, offset: u32, state: tauri::State<AppState>) -> Vec<SearchItem> {
-  searching::search(&state.db_path, &search_str, limit, offset).unwrap_or_default()
+fn search(
+    search_str: String,
+    limit: u32,
+    offset: u32,
+    state: tauri::State<AppState>,
+) -> Vec<SearchItem> {
+    searching::search(&state.db_path, &search_str, limit, offset).unwrap_or_default()
+}
+
+#[tauri::command]
+fn open_path(path: String) -> Result<(), String> {
+    core::action::open_path(path)
+}
+
+#[tauri::command]
+fn show_in_folder(path: String) -> Result<(), String> {
+    core::action::show_in_folder(path)
+}
+
+#[tauri::command]
+fn open_terminal(path: String) -> Result<(), String> {
+    core::action::open_terminal(path)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -51,7 +74,14 @@ pub fn run() {
             app.manage(AppState { db_path });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![greet, show_window, search])
+        .invoke_handler(tauri::generate_handler![
+            greet,
+            show_window,
+            search,
+            open_path,
+            show_in_folder,
+            open_terminal
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
