@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   // Note the "webviewWindow" namespace in v2
   import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
+  import { invoke } from '@tauri-apps/api/core';
 
   const appWindow = getCurrentWebviewWindow()
 
@@ -13,12 +14,114 @@
     await appWindow.setFocus();
   });
 
-  let searchQuery = $state("sm");
+  let searchQuery = $state("");
   let selectedIndex = $state(0);
+  let searchResults = $state<SearchItem[]>([]);
+  let isSearching = $state(false);
+  let isLoadingMore = $state(false);
+  let hasMoreResults = $state(true);
+  let currentOffset = $state(0);
+  let debounceTimer: number;
+  let resultsList: HTMLDivElement;
+  const ITEMS_PER_PAGE = 20;
+
+  interface SearchItem {
+    id?: string;
+    title: string;
+    path: string;
+    item_type: "File" | "Folder" | "Application" | "SystemSetting";
+    icon?: string;
+    keywords: string[];
+    last_modified?: number;
+    category?: string;
+    size?: number;
+  }
+
+  // Debounced search function
+  function debouncedSearch(query: string) {
+    clearTimeout(debounceTimer);
+    
+    if (!query.trim()) {
+      searchResults = [];
+      selectedIndex = 0;
+      currentOffset = 0;
+      hasMoreResults = true;
+      return;
+    }
+
+    isSearching = true;
+    debounceTimer = setTimeout(async () => {
+      try {
+        const results = await invoke<SearchItem[]>('search', {
+          searchStr: query,
+          limit: ITEMS_PER_PAGE,
+          offset: 0
+        });
+        searchResults = results;
+        selectedIndex = 0;
+        currentOffset = ITEMS_PER_PAGE;
+        hasMoreResults = results.length === ITEMS_PER_PAGE;
+      } catch (error) {
+        console.error('Search failed:', error);
+        searchResults = [];
+        hasMoreResults = false;
+      } finally {
+        isSearching = false;
+      }
+    }, 500); // 500ms debounce
+  }
+
+  // Load more results for infinite scroll
+  async function loadMoreResults() {
+    if (!searchQuery.trim() || isLoadingMore || !hasMoreResults) {
+      return;
+    }
+
+    isLoadingMore = true;
+    
+    try {
+      const results = await invoke<SearchItem[]>('search', {
+        searchStr: searchQuery,
+        limit: ITEMS_PER_PAGE,
+        offset: currentOffset
+      });
+      
+      if (results.length > 0) {
+        searchResults = [...searchResults, ...results];
+        currentOffset += results.length;
+        hasMoreResults = results.length === ITEMS_PER_PAGE;
+      } else {
+        hasMoreResults = false;
+      }
+    } catch (error) {
+      console.error('Load more failed:', error);
+      hasMoreResults = false;
+    } finally {
+      isLoadingMore = false;
+    }
+  }
+
+  // Handle scroll events for infinite scroll
+  function handleScroll(event: Event) {
+    const target = event.target as HTMLElement;
+    const scrollTop = target.scrollTop;
+    const scrollHeight = target.scrollHeight;
+    const clientHeight = target.clientHeight;
+    
+    // Load more when scrolled to within 100px of bottom
+    if (scrollTop + clientHeight >= scrollHeight - 100) {
+      loadMoreResults();
+    }
+  }
+
+  // Watch for search query changes
+  $effect(() => {
+    debouncedSearch(searchQuery);
+  });
 
   const categories = [
     "Calendar",
-    "Applications",
+    "Applications", 
     "Actions",
     "Messages",
     "Help",
@@ -27,53 +130,64 @@
     "Contact"
   ];
 
-  const results = [
-    {
-      id: 1,
-      icon: "messages",
-      title: "Send Message",
-      subtitle: "Messages",
-      badge: "sm",
-      color: "#34C759"
-    },
-    {
-      id: 2,
-      icon: "settings",
-      title: "Smooth images",
-      subtitle: "System Settings",
-      color: "#8E8E93"
-    },
-    {
-      id: 3,
-      icon: "folder",
-      title: "Smith River shoot",
-      subtitle: "Today, 9:32 AM • Documents",
-      color: "#FFD60A"
-    },
-    {
-      id: 4,
-      icon: "contact",
-      title: "Trev Smith",
-      subtitle: "Where can I find the smaller tripod?",
-      timestamp: "Yesterday",
-      avatar: true
-    },
-    {
-      id: 5,
-      icon: "reminders",
-      title: "Remove smudges in images",
-      subtitle: "",
-      color: "#007AFF"
+  // Helper function to get icon for item type
+  function getIconForItemType(itemType: string): string {
+    switch (itemType) {
+      case "Application":
+        return "application";
+      case "Folder":
+        return "folder";
+      case "SystemSetting":
+        return "settings";
+      default:
+        return "file";
     }
-  ];
+  }
+
+  // Helper function to get color for item type
+  function getColorForItemType(itemType: string): string {
+    switch (itemType) {
+      case "Application":
+        return "#007AFF";
+      case "Folder":
+        return "#FFD60A";
+      case "SystemSetting":
+        return "#8E8E93";
+      default:
+        return "#34C759";
+    }
+  }
+
+  // Helper function to format file path for subtitle
+  function formatSubtitle(item: SearchItem): string {
+    const pathParts = item.path.split('\\');
+    const fileName = pathParts[pathParts.length - 1];
+    const directory = pathParts.slice(0, -1).join('\\');
+    
+    if (item.item_type === "Folder") {
+      return directory || item.path;
+    }
+    
+    return directory ? `${directory}` : item.path;
+  }
 
   function handleKeydown(e: KeyboardEvent) {
+    if (searchResults.length === 0) return;
+    
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      selectedIndex = Math.min(selectedIndex + 1, results.length - 1);
+      selectedIndex = Math.min(selectedIndex + 1, searchResults.length - 1);
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       selectedIndex = Math.max(selectedIndex - 1, 0);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      // Handle item selection - you can add invoke command to open the selected item
+      const selectedItem = searchResults[selectedIndex];
+      if (selectedItem) {
+        console.log('Selected:', selectedItem);
+        // You could invoke a Tauri command to open the file/folder here
+      }
     }
   }
 </script>
@@ -93,9 +207,16 @@
           class="search-input"
           bind:value={searchQuery}
           autofocus
-          placeholder="Send Message to Recipients"
+          placeholder="Search files, folders, and applications..."
         />
-        <!-- <span class="autocomplete-hint"> – Send Message to Recipients</span> -->
+        {#if isSearching}
+          <div class="loading-indicator">
+            <svg class="spinner" viewBox="0 0 24 24">
+              <circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="2"/>
+              <path fill="currentColor" stroke="currentColor" stroke-width="2" d="M12 2a10 10 0 0110 10h-2a8 8 0 00-8-8V2z"/>
+            </svg>
+          </div>
+        {/if}
       </div>
     </div>
 
@@ -109,68 +230,85 @@
     </div>
 
     <!-- Results List -->
-    <div class="results-list">
-      {#each results as result, index}
-        <button
-          class="result-item"
-          class:selected={index === selectedIndex}
-          onclick={() => selectedIndex = index}
-        >
-          <div class="result-icon" class:avatar={result.avatar}>
-            {#if result.icon === "messages"}
-              <svg viewBox="0 0 32 32" style="background: {result.color}; border-radius: 8px;">
-                <ellipse cx="16" cy="16" rx="10" ry="8" fill="white"/>
-                <ellipse cx="10" cy="22" rx="3" ry="2.5" fill="white"/>
-              </svg>
-            {:else if result.icon === "settings"}
-              <svg viewBox="0 0 32 32" style="background: linear-gradient(180deg, #EBEBEB 0%, #D1D1D6 100%); border-radius: 8px;">
-                <circle cx="16" cy="16" r="6" fill="none" stroke="#8E8E93" stroke-width="2"/>
-                <g fill="#8E8E93">
-                  <rect x="15" y="4" width="2" height="5" rx="1"/>
-                  <rect x="15" y="23" width="2" height="5" rx="1"/>
-                  <rect x="4" y="15" width="5" height="2" rx="1"/>
-                  <rect x="23" y="15" width="5" height="2" rx="1"/>
-                  <rect x="7.5" y="7.5" width="2" height="5" rx="1" transform="rotate(-45 8.5 10)"/>
-                  <rect x="21" y="21" width="2" height="5" rx="1" transform="rotate(-45 22 23.5)"/>
-                  <rect x="7.5" y="21" width="5" height="2" rx="1" transform="rotate(-45 10 22)"/>
-                  <rect x="21" y="7.5" width="5" height="2" rx="1" transform="rotate(-45 23.5 8.5)"/>
-                </g>
-              </svg>
-            {:else if result.icon === "folder"}
-              <svg viewBox="0 0 32 32">
-                <path d="M4 10c0-2 1-3 3-3h6l2 3h10c2 0 3 1 3 3v10c0 2-1 3-3 3H7c-2 0-3-1-3-3V10z" fill="#FFD60A"/>
-                <path d="M4 13h24v10c0 2-1 3-3 3H7c-2 0-3-1-3-3V13z" fill="#FFCC00"/>
-              </svg>
-            {:else if result.icon === "contact"}
-              <div class="avatar-circle">
-                <svg viewBox="0 0 32 32">
-                  <circle cx="16" cy="12" r="5" fill="#C7C7CC"/>
-                  <path d="M8 26c0-4 4-7 8-7s8 3 8 7" fill="#C7C7CC"/>
+    <div class="results-list" bind:this={resultsList} onscroll={handleScroll}>
+      {#if searchQuery.trim() && searchResults.length === 0 && !isSearching}
+        <div class="no-results">
+          <svg viewBox="0 0 24 24" fill="none" class="no-results-icon">
+            <circle cx="11" cy="11" r="8" stroke="currentColor" stroke-width="2"/>
+            <path d="m21 21-4.35-4.35" stroke="currentColor" stroke-width="2"/>
+          </svg>
+          <p>No results found for "{searchQuery}"</p>
+        </div>
+      {:else}
+        {#each searchResults as result, index}
+          {@const iconType = getIconForItemType(result.item_type)}
+          {@const iconColor = getColorForItemType(result.item_type)}
+          <button
+            class="result-item"
+            class:selected={index === selectedIndex}
+            onclick={() => selectedIndex = index}
+          >
+            <div class="result-icon">
+              {#if iconType === "application"}
+                <svg viewBox="0 0 32 32" style="background: {iconColor}; border-radius: 8px;">
+                  <rect x="8" y="8" width="16" height="16" rx="2" fill="white"/>
+                  <rect x="10" y="12" width="12" height="2" fill="{iconColor}"/>
+                  <rect x="10" y="16" width="8" height="2" fill="{iconColor}"/>
                 </svg>
-              </div>
-            {:else if result.icon === "reminders"}
-              <svg viewBox="0 0 32 32" style="background: white; border-radius: 8px; border: 1px solid #E5E5EA;">
-                <rect x="6" y="8" width="20" height="3" rx="1.5" fill="#007AFF"/>
-                <rect x="6" y="14" width="20" height="3" rx="1.5" fill="#FF9500"/>
-                <rect x="6" y="20" width="20" height="3" rx="1.5" fill="#34C759"/>
-              </svg>
-            {/if}
-          </div>
+              {:else if iconType === "settings"}
+                <svg viewBox="0 0 32 32" style="background: linear-gradient(180deg, #EBEBEB 0%, #D1D1D6 100%); border-radius: 8px;">
+                  <circle cx="16" cy="16" r="6" fill="none" stroke="#8E8E93" stroke-width="2"/>
+                  <g fill="#8E8E93">
+                    <rect x="15" y="4" width="2" height="5" rx="1"/>
+                    <rect x="15" y="23" width="2" height="5" rx="1"/>
+                    <rect x="4" y="15" width="5" height="2" rx="1"/>
+                    <rect x="23" y="15" width="5" height="2" rx="1"/>
+                    <rect x="7.5" y="7.5" width="2" height="5" rx="1" transform="rotate(-45 8.5 10)"/>
+                    <rect x="21" y="21" width="2" height="5" rx="1" transform="rotate(-45 22 23.5)"/>
+                    <rect x="7.5" y="21" width="5" height="2" rx="1" transform="rotate(-45 10 22)"/>
+                    <rect x="21" y="7.5" width="5" height="2" rx="1" transform="rotate(-45 23.5 8.5)"/>
+                  </g>
+                </svg>
+              {:else if iconType === "folder"}
+                <svg viewBox="0 0 32 32">
+                  <path d="M4 10c0-2 1-3 3-3h6l2 3h10c2 0 3 1 3 3v10c0 2-1 3-3 3H7c-2 0-3-1-3-3V10z" fill="#FFD60A"/>
+                  <path d="M4 13h24v10c0 2-1 3-3 3H7c-2 0-3-1-3-3V13z" fill="#FFCC00"/>
+                </svg>
+              {:else}
+                <svg viewBox="0 0 32 32" style="background: white; border-radius: 8px; border: 1px solid #E5E5EA;">
+                  <rect x="8" y="6" width="16" height="20" rx="1" fill="none" stroke="#C7C7CC" stroke-width="1"/>
+                  <rect x="10" y="10" width="12" height="1" fill="#C7C7CC"/>
+                  <rect x="10" y="13" width="12" height="1" fill="#C7C7CC"/>
+                  <rect x="10" y="16" width="8" height="1" fill="#C7C7CC"/>
+                </svg>
+              {/if}
+            </div>
 
-          <div class="result-content">
-            <span class="result-title">{result.title}</span>
-            {#if result.subtitle}
-              <span class="result-subtitle">{result.subtitle}</span>
-            {/if}
-          </div>
+            <div class="result-content">
+              <span class="result-title">{result.title}</span>
+              <span class="result-subtitle">{formatSubtitle(result)}</span>
+            </div>
 
-          {#if result.badge}
-            <span class="result-badge">{result.badge}</span>
-          {:else if result.timestamp}
-            <span class="result-timestamp">{result.timestamp}</span>
-          {/if}
-        </button>
-      {/each}
+            <div class="result-meta">
+              <span class="result-type">{result.item_type}</span>
+            </div>
+          </button>
+        {/each}
+        
+        {#if isLoadingMore}
+          <div class="loading-more">
+            <svg class="spinner" viewBox="0 0 24 24">
+              <circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="2"/>
+              <path fill="currentColor" stroke="currentColor" stroke-width="2" d="M12 2a10 10 0 0110 10h-2a8 8 0 00-8-8V2z"/>
+            </svg>
+            <span>Loading more results...</span>
+          </div>
+        {:else if searchResults.length > 0 && !hasMoreResults}
+          <div class="end-of-results">
+            <span>No more results</span>
+          </div>
+        {/if}
+      {/if}
     </div>
   </div>
 </div>
@@ -412,6 +550,88 @@
     font-weight: 400;
     color: rgba(0, 0, 0, 0.4);
     white-space: nowrap;
+  }
+
+  .result-type {
+    font-size: 11px;
+    font-weight: 500;
+    color: rgba(0, 0, 0, 0.4);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+  }
+
+  /* Loading indicator */
+  .loading-indicator {
+    position: absolute;
+    right: 12px;
+    top: 50%;
+    transform: translateY(-50%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .spinner {
+    width: 16px;
+    height: 16px;
+    color: rgba(0, 0, 0, 0.3);
+    animation: spin 1s linear infinite;
+  }
+
+  @keyframes spin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+  }
+
+  /* No results state */
+  .no-results {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 40px 20px;
+    text-align: center;
+    color: rgba(0, 0, 0, 0.4);
+  }
+
+  .no-results-icon {
+    width: 48px;
+    height: 48px;
+    margin-bottom: 12px;
+    color: rgba(0, 0, 0, 0.2);
+  }
+
+  .no-results p {
+    font-size: 14px;
+    font-weight: 400;
+    margin: 0;
+  }
+
+  /* Infinite scroll indicators */
+  .loading-more {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 16px;
+    color: rgba(0, 0, 0, 0.4);
+    font-size: 13px;
+  }
+
+  .loading-more .spinner {
+    width: 16px;
+    height: 16px;
+  }
+
+  .end-of-results {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    color: rgba(0, 0, 0, 0.3);
+    font-size: 12px;
+    border-top: 1px solid rgba(0, 0, 0, 0.06);
+    margin-top: 8px;
   }
 
   /* Scrollbar styling */

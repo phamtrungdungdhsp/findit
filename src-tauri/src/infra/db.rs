@@ -38,11 +38,6 @@ pub fn init_fresh(path: &Path) -> Result<Connection> {
 pub fn create_indexes(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_title ON search_items(title);
-         CREATE INDEX IF NOT EXISTS idx_item_type ON search_items(item_type);
-         CREATE INDEX IF NOT EXISTS idx_category ON search_items(category);
-         CREATE INDEX IF NOT EXISTS idx_keywords ON search_items(keywords);
-         CREATE INDEX IF NOT EXISTS idx_last_modified ON search_items(last_modified);
-         CREATE INDEX IF NOT EXISTS idx_size ON search_items(size);
          CREATE INDEX IF NOT EXISTS idx_composite_search ON search_items(title, keywords, category);",
     )?;
     
@@ -87,15 +82,8 @@ pub fn search_items(
     let mut stmt = conn.prepare(
         "SELECT title, path, item_type, icon, keywords, last_modified, category, size, id
          FROM search_items
-         WHERE title LIKE ?1 OR keywords LIKE ?1 OR category LIKE ?1 OR path LIKE ?1
-         ORDER BY 
-           CASE 
-             WHEN title LIKE ?2 THEN 1
-             WHEN title LIKE ?1 THEN 2
-             WHEN keywords LIKE ?1 THEN 3
-             ELSE 4
-           END,
-           title
+         WHERE title LIKE ?1
+         ORDER BY title
          LIMIT ?3 OFFSET ?4",
     )?;
 

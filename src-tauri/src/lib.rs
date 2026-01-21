@@ -51,7 +51,7 @@ pub fn run() {
             app.manage(AppState { db_path });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![greet, show_window])
+        .invoke_handler(tauri::generate_handler![greet, show_window, search])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
