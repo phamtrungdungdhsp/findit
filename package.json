@@ -1,7 +1,7 @@
 {
-  "name": "win-spotlight",
+  "name": "FindIt",
   "version": "0.1.0",
-  "description": "",
+  "description": "Fast file and application launcher for Windows",
   "type": "module",
   "scripts": {
     "dev": "vite dev",
